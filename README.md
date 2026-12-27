@@ -1,13 +1,20 @@
--- Solara v3 AimBot (GUI + Scroll)
--- Клавиша [ для вкл/выкл  |  Перетаскиваемое меню со скроллом
+-- Solara v3 AimBot — GUI first, robust
+-- Клавиша [ для вкл/выкл
 
--- ===================== ПРОВЕРКА ИСПОЛНИТЕЛЯ =====================
+-- ===================== ИДЕНТИФИКАЦИЯ =====================
 local executorName = "Unknown"
 if identifyexecutor then
     local ok, name = pcall(identifyexecutor)
     if ok and name then executorName = tostring(name) end
 end
-print("[Solara Aim] Исполнитель: " .. executorName)
+print("[Solara Aim] Executor: " .. executorName)
+
+-- ===================== СЕРВИСЫ =====================
+local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
+local Workspace        = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+local player           = Players.LocalPlayer
 
 -- ===================== НАСТРОЙКИ =====================
 local Settings = {
@@ -21,129 +28,57 @@ local Settings = {
     maxDistance  = 2000,
 }
 
--- ===================== СЕРВИСЫ =====================
-local Players          = game:GetService("Players")
-local RunService       = game:GetService("RunService")
-local Workspace        = game:GetService("Workspace")
-local UserInputService = game:GetService("UserInputService")
-local player           = Players.LocalPlayer
+-- ===================== ВЫБОР РОДИТЕЛЯ GUI =====================
+local guiParent = nil
 
--- ===================== ЦЕЛЕПОИСКАНИЕ =====================
-local function isAlive(plr)
-    local char = plr.Character
-    if not char then return false end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    return hum and hum.Health > 0
-end
-
-local function isValidTarget(plr, myChar, myRoot)
-    if plr == player then return false end
-    if not isAlive(plr) then return false end
-    local char = plr.Character
-
-    if Settings.teamCheck then
-        if player.Team and plr.Team and player.Team == plr.Team then
-            return false
-        end
+-- 1. Попытка через gethui() (лучший вариант для внешних исполнителей)
+if type(gethui) == "function" then
+    local ok, hui = pcall(gethui)
+    if ok and hui then
+        guiParent = hui
+        print("[Solara Aim] GUI parent: gethui()")
     end
+end
 
-    local targetRoot = char:FindFirstChild("HumanoidRootPart")
-    if not targetRoot then return false end
-
-    if (targetRoot.Position - myRoot.Position).Magnitude > Settings.maxDistance then
-        return false
+-- 2. Fallback: PlayerGui
+if not guiParent then
+    local ok, pg = pcall(function() return player:WaitForChild("PlayerGui", 5) end)
+    if ok and pg then
+        guiParent = pg
+        print("[Solara Aim] GUI parent: PlayerGui")
     end
+end
 
-    if Settings.wallCheck then
-        local part = char:FindFirstChild(Settings.targetPart) or targetRoot
-        local params = RaycastParams.new()
-        params.FilterType = Enum.RaycastFilterType.Exclude
-        params.FilterDescendantsInstances = {myChar, char}
-        local origin = Workspace.CurrentCamera.CFrame.Position
-        local hit = Workspace:Raycast(origin, part.Position - origin, params)
-        if hit then return false end
+-- 3. Fallback: CoreGui
+if not guiParent then
+    local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+    if ok and cg then
+        guiParent = cg
+        print("[Solara Aim] GUI parent: CoreGui")
     end
-
-    return true
 end
 
-local function getTargetPart(char)
-    return char:FindFirstChild(Settings.targetPart) or char:FindFirstChild("HumanoidRootPart")
-end
-
-local function getScreenPos(worldPos)
-    local cam = Workspace.CurrentCamera
-    local vec, onScreen = cam:WorldToViewportPoint(worldPos)
-    if not onScreen then return nil end
-    return Vector2.new(vec.X, vec.Y), vec.Z
-end
-
-local function findBestTarget()
-    local cam = Workspace.CurrentCamera
-    if not cam then return nil end
-    local myChar = player.Character
-    if not myChar then return nil end
-    local myRoot = myChar:FindFirstChild("HumanoidRootPart")
-    if not myRoot then return nil end
-
-    local screenCenter = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
-    local bestPart, bestDist = nil, math.huge
-
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if isValidTarget(plr, myChar, myRoot) then
-            local part = getTargetPart(plr.Character)
-            if part then
-                local spos, depth = getScreenPos(part.Position)
-                if spos and depth > 0 then
-                    local dist2d = (spos - screenCenter).Magnitude
-                    if dist2d <= Settings.fovRadius and dist2d < bestDist then
-                        bestDist = dist2d
-                        bestPart = part
-                    end
-                end
-            end
-        end
-    end
-    return bestPart
-end
-
--- ===================== НАВЕДЕНИЕ =====================
-local function aimAt(targetPart, dt)
-    local cam = Workspace.CurrentCamera
-    if not cam or not targetPart then return end
-
-    local from = cam.CFrame.Position
-    local dir  = (targetPart.Position - from).Unit
-    local targetCF = CFrame.new(from, from + dir)
-
-    local alpha = math.clamp(Settings.smoothness, 0.01, 1)
-    cam.CFrame = cam.CFrame:Lerp(targetCF, alpha * (dt * 60))
-end
-
-RunService:BindToRenderStep("SolaraAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
-    if not Settings.enabled then return end
-    local target = findBestTarget()
-    if target then aimAt(target, dt) end
-end)
-
--- ===================== GUI =====================
-local playerGui = player:WaitForChild("PlayerGui", 10)
-if not playerGui then
-    warn("[Solara Aim] PlayerGui не найден")
+if not guiParent then
+    warn("[Solara Aim] НЕ НАЙДЕН родитель GUI — скрипт остановлен")
     return
 end
 
-local old = playerGui:FindFirstChild("SolaraAimMenu")
-if old then old:Destroy() end
+-- ===================== УДАЛЯЕМ СТАРОЕ МЕНЮ =====================
+pcall(function()
+    local old = guiParent:FindFirstChild("SolaraAimMenu")
+    if old then old:Destroy() end
+end)
 
+-- ===================== СОЗДАЁМ МЕНЮ (СНАЧАЛА КАРКАС) =====================
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "SolaraAimMenu"
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.Parent = playerGui
+ScreenGui.Parent = guiParent
 
 -- FOV-круг
 local FOVFrame = Instance.new("Frame")
+FOVFrame.Name = "FOV"
 FOVFrame.Size = UDim2.new(0, Settings.fovRadius * 2, 0, Settings.fovRadius * 2)
 FOVFrame.AnchorPoint = Vector2.new(0.5, 0.5)
 FOVFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
@@ -182,7 +117,7 @@ MainStroke.Color = Color3.fromRGB(80, 80, 100)
 MainStroke.Thickness = 1
 MainStroke.Parent = Main
 
--- Заголовок (фиксирован сверху)
+-- Заголовок
 local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, 0, 0, 30)
 Title.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
@@ -197,7 +132,7 @@ local TitleCorner = Instance.new("UICorner")
 TitleCorner.CornerRadius = UDim.new(0, 8)
 TitleCorner.Parent = Title
 
--- ⬇️ СКРОЛЛ-КОНТЕЙНЕР ⬇️
+-- СКРОЛЛ-КОНТЕЙНЕР (внутри Main, под заголовком)
 local Scroll = Instance.new("ScrollingFrame")
 Scroll.Name = "Scroll"
 Scroll.Size = UDim2.new(1, -6, 1, -34)
@@ -206,40 +141,13 @@ Scroll.BackgroundTransparency = 1
 Scroll.BorderSizePixel = 0
 Scroll.ScrollBarThickness = 5
 Scroll.ScrollBarImageColor3 = Color3.fromRGB(90, 90, 120)
-Scroll.ScrollBarImageTransparency = 0.2
-Scroll.CanvasSize = UDim2.new(0, 0, 0, 340) -- высота содержимого
-Scroll.Scrollable = true
+Scroll.CanvasSize = UDim2.new(0, 0, 0, 340)
 Scroll.Parent = Main
 
--- Статус
-local Status = Instance.new("TextLabel")
-Status.Size = UDim2.new(1, -20, 0, 18)
-Status.Position = UDim2.new(0, 10, 0, 6)
-Status.BackgroundTransparency = 1
-Status.Text = "Статус: ВЫКЛ"
-Status.TextColor3 = Color3.fromRGB(255, 90, 90)
-Status.Font = Enum.Font.Gotham
-Status.TextSize = 12
-Status.TextXAlignment = Enum.TextXAlignment.Left
-Status.Parent = Scroll
+print("[Solara Aim] Каркас меню создан")
 
--- Кнопка вкл/выкл
-local ToggleBtn = Instance.new("TextButton")
-ToggleBtn.Size = UDim2.new(1, -20, 0, 30)
-ToggleBtn.Position = UDim2.new(0, 10, 0, 28)
-ToggleBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 80)
-ToggleBtn.BorderSizePixel = 0
-ToggleBtn.Text = "Включить"
-ToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-ToggleBtn.Font = Enum.Font.GothamBold
-ToggleBtn.TextSize = 13
-ToggleBtn.Parent = Scroll
+-- ===================== НАПОЛНЕНИЕ МЕНЮ =====================
 
-local ToggleCorner = Instance.new("UICorner")
-ToggleCorner.CornerRadius = UDim.new(0, 6)
-ToggleCorner.Parent = ToggleBtn
-
--- Хелперы
 local function makeLabel(text, yPos)
     local l = Instance.new("TextLabel")
     l.Size = UDim2.new(1, -20, 0, 16)
@@ -288,7 +196,34 @@ local function makeToggle(text, yPos, initial)
     return b
 end
 
--- Поля
+-- Статус
+local Status = Instance.new("TextLabel")
+Status.Size = UDim2.new(1, -20, 0, 18)
+Status.Position = UDim2.new(0, 10, 0, 6)
+Status.BackgroundTransparency = 1
+Status.Text = "Статус: ВЫКЛ"
+Status.TextColor3 = Color3.fromRGB(255, 90, 90)
+Status.Font = Enum.Font.Gotham
+Status.TextSize = 12
+Status.TextXAlignment = Enum.TextXAlignment.Left
+Status.Parent = Scroll
+
+-- Кнопка вкл/выкл
+local ToggleBtn = Instance.new("TextButton")
+ToggleBtn.Size = UDim2.new(1, -20, 0, 30)
+ToggleBtn.Position = UDim2.new(0, 10, 0, 28)
+ToggleBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 80)
+ToggleBtn.BorderSizePixel = 0
+ToggleBtn.Text = "Включить"
+ToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ToggleBtn.Font = Enum.Font.GothamBold
+ToggleBtn.TextSize = 13
+ToggleBtn.Parent = Scroll
+
+local ToggleCorner = Instance.new("UICorner")
+ToggleCorner.CornerRadius = UDim.new(0, 6)
+ToggleCorner.Parent = ToggleBtn
+
 makeLabel("Радиус FOV (px):", 64)
 local FOVBox = makeBox(Settings.fovRadius, 82)
 
@@ -298,10 +233,11 @@ local SmoothBox = makeBox(Settings.smoothness, 130)
 makeLabel("Макс. дистанция:", 160)
 local DistBox = makeBox(Settings.maxDistance, 178)
 
--- Кнопки-переключатели
 local ShowFOVBtn = makeToggle("FOV-круг", 208, Settings.showFOV)
 local WallBtn    = makeToggle("Wall Check", 240, Settings.wallCheck)
 local TeamBtn    = makeToggle("Team Check", 272, Settings.teamCheck)
+
+print("[Solara Aim] Меню наполнено")
 
 -- ===================== ЛОГИКА GUI =====================
 local function refresh()
@@ -373,4 +309,111 @@ UserInputService.InputBegan:Connect(function(input, gp)
 end)
 
 refresh()
-print("[Solara Aim] Меню со скроллом загружено")
+print("[Solara Aim] GUI готово и работает")
+
+-- ===================== ЛОГИКА AIMBOT =====================
+
+local function isAlive(plr)
+    local char = plr.Character
+    if not char then return false end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    return hum and hum.Health > 0
+end
+
+local function isValidTarget(plr, myChar, myRoot)
+    if plr == player then return false end
+    if not isAlive(plr) then return false end
+    local char = plr.Character
+
+    if Settings.teamCheck then
+        if player.Team and plr.Team and player.Team == plr.Team then
+            return false
+        end
+    end
+
+    local targetRoot = char:FindFirstChild("HumanoidRootPart")
+    if not targetRoot then return false end
+
+    if (targetRoot.Position - myRoot.Position).Magnitude > Settings.maxDistance then
+        return false
+    end
+
+    if Settings.wallCheck then
+        local part = char:FindFirstChild(Settings.targetPart) or targetRoot
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = {myChar, char}
+        local origin = Workspace.CurrentCamera.CFrame.Position
+        local hit = Workspace:Raycast(origin, part.Position - origin, params)
+        if hit then return false end
+    end
+
+    return true
+end
+
+local function getTargetPart(char)
+    return char:FindFirstChild(Settings.targetPart) or char:FindFirstChild("HumanoidRootPart")
+end
+
+local function findBestTarget()
+    local cam = Workspace.CurrentCamera
+    if not cam then return nil end
+    local myChar = player.Character
+    if not myChar then return nil end
+    local myRoot = myChar:FindFirstChild("HumanoidRootPart")
+    if not myRoot then return nil end
+
+    local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+    local bestPart, bestDist = nil, math.huge
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local ok = pcall(function()
+            if isValidTarget(plr, myChar, myRoot) then
+                local part = getTargetPart(plr.Character)
+                if part then
+                    local vec, onScreen = cam:WorldToViewportPoint(part.Position)
+                    if onScreen and vec.Z > 0 then
+                        local spos = Vector2.new(vec.X, vec.Y)
+                        local d = (spos - center).Magnitude
+                        if d <= Settings.fovRadius and d < bestDist then
+                            bestDist = d
+                            bestPart = part
+                        end
+                    end
+                end
+            end
+        end)
+    end
+
+    return bestPart
+end
+
+local function aimAt(targetPart, dt)
+    local cam = Workspace.CurrentCamera
+    if not cam or not targetPart then return end
+
+    local from = cam.CFrame.Position
+    local dir  = (targetPart.Position - from).Unit
+    local targetCF = CFrame.new(from, from + dir)
+
+    local alpha = math.clamp(Settings.smoothness, 0.01, 1)
+    cam.CFrame = cam.CFrame:Lerp(targetCF, alpha * (dt * 60))
+end
+
+-- Используем RenderStepped (стабильнее в Solara, чем BindToRenderStep)
+local okRender, errRender = pcall(function()
+    RunService.RenderStepped:Connect(function(dt)
+        if not Settings.enabled then return end
+        local ok, err = pcall(function()
+            local target = findBestTarget()
+            if target then aimAt(target, dt) end
+        end)
+        -- ошибки внутри цикла не роняют скрипт, но и не спамят
+        if not ok then end
+    end)
+end)
+if not okRender then
+    warn("[Solara Aim] RenderStepped не подключился: " .. tostring(errRender))
+end
+
+print("[Solara Aim] Запуск завершён")
