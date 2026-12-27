@@ -1,8 +1,7 @@
 -- ==========================================
--- AimBot — универсальная версия (вкладки)
--- Работает на всех экзекуторах: Synapse X, Script-Ware, Krnl, Fluxus,
--- Solara, AWP, Hydrogen, Arceus X, Delta, Codex и др.
--- Клавиша [ — быстрый вкл/выкл
+-- AimBot — универсальная версия v2 (fix "only one game")
+-- Работает на всех экзекуторах и во всех играх
+-- Клавиша [ — быстрый вкл/выкл, F2 — force re-parent GUI
 -- ==========================================
 
 -- ===================== ИДЕНТИФИКАЦИЯ ЭКЗЕКУТОРА =====================
@@ -45,56 +44,106 @@ local Settings = {
     maxDistance  = 2000,
 }
 
--- ===================== ВЫБОР ЗАЩИЩЁННОГО РОДИТЕЛЯ GUI =====================
-local guiParent = nil
+-- ===================== УТИЛИТА: СОЗДАНИЕ SCREENGUI С ПРОВЕРКОЙ =====================
+local function newScreenGui()
+    local sg = Instance.new("ScreenGui")
+    -- Рандомное имя — чтобы античит не искал по шаблону
+    sg.Name = "Gui_" .. tostring(math.random(100000, 999999))
+    sg.ResetOnSpawn = false
+    sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    sg.IgnoreGuiInset = true
+    sg.DisplayOrder = 999999
+    sg.Enabled = true
+    return sg
+end
+
+local function tryParent(sg, parent)
+    if not sg or not parent then return false end
+    local ok = pcall(function() sg.Parent = parent end)
+    if ok and sg.Parent == parent then
+        return true
+    end
+    return false
+end
+
+-- ===================== СОЗДАНИЕ GUI (МНОГО ПОПЫТОК) =====================
+local ScreenGui = nil
 local protectMethod = "none"
+local guiParentRef = nil
 
 -- 1. gethui() — Synapse, Script-Ware, Krnl, Fluxus, Solara, AWP, Hydrogen
-if not guiParent and hasGethui then
+if not ScreenGui and hasGethui then
     local ok, hui = pcall(gethui)
     if ok and hui then
-        guiParent = hui
-        protectMethod = "gethui"
+        local sg = newScreenGui()
+        if tryParent(sg, hui) then
+            ScreenGui = sg
+            protectMethod = "gethui"
+            guiParentRef = hui
+        else
+            pcall(function() sg:Destroy() end)
+        end
     end
 end
 
--- 2. syn.protect_gui + CoreGui — старые Synapse
-if not guiParent and hasSynProtect then
+-- 2. syn.protect_gui + CoreGui (старые Synapse)
+if not ScreenGui and hasSynProtect then
     local ok, cg = pcall(function() return game:GetService("CoreGui") end)
     if ok and cg then
-        guiParent = cg
-        protectMethod = "syn.protect_gui"
+        local sg = newScreenGui()
+        local okP = pcall(function() syn.protect_gui(sg) end)
+        if okP and tryParent(sg, cg) then
+            ScreenGui = sg
+            protectMethod = "syn.protect_gui"
+            guiParentRef = cg
+        else
+            pcall(function() sg:Destroy() end)
+        end
     end
 end
 
--- 3. CoreGui напрямую
-if not guiParent then
+-- 3. protect_gui (generic) + CoreGui
+if not ScreenGui and hasProtectGui then
     local ok, cg = pcall(function() return game:GetService("CoreGui") end)
     if ok and cg then
-        guiParent = cg
-        protectMethod = "CoreGui"
+        local sg = newScreenGui()
+        local okP = pcall(function() protect_gui(sg) end)
+        if okP and tryParent(sg, cg) then
+            ScreenGui = sg
+            protectMethod = "protect_gui"
+            guiParentRef = cg
+        else
+            pcall(function() sg:Destroy() end)
+        end
     end
 end
 
--- 4. PlayerGui — базовый fallback (работает везде)
-if not guiParent then
-    local ok, pg = pcall(function() return player:WaitForChild("PlayerGui", 5) end)
+-- 4. PlayerGui — универсальный fallback (работает ВЕЗДЕ)
+if not ScreenGui then
+    local ok, pg = pcall(function() return player:WaitForChild("PlayerGui", 20) end)
     if ok and pg then
-        guiParent = pg
-        protectMethod = "PlayerGui"
+        local sg = newScreenGui()
+        if tryParent(sg, pg) then
+            ScreenGui = sg
+            protectMethod = "PlayerGui"
+            guiParentRef = pg
+        else
+            pcall(function() sg:Destroy() end)
+        end
     end
 end
 
-if not guiParent then
-    warn("[AimBot] Нет доступного родителя GUI — остановка")
+if not ScreenGui then
+    warn("[AimBot] НЕ УДАЛОСЬ создать GUI ни в одном контейнере")
+    warn("[AimBot] Executor: " .. executorName .. " | gethui=" .. tostring(hasGethui))
     return
 end
 
-print("[AimBot] GUI parent: " .. protectMethod)
+print("[AimBot] GUI создано в: " .. protectMethod)
 
--- Удаляем старое меню (во всех возможных контейнерах)
+-- Удаляем возможные дубликаты
 pcall(function()
-    local containers = {guiParent}
+    local containers = {ScreenGui.Parent}
     local okPg, pg = pcall(function() return player:FindFirstChild("PlayerGui") end)
     if okPg and pg then table.insert(containers, pg) end
     local okCg, cg = pcall(function() return game:GetService("CoreGui") end)
@@ -102,29 +151,56 @@ pcall(function()
 
     for _, c in ipairs(containers) do
         if c then
-            local old = c:FindFirstChild("UniversalAimMenu")
-            if old then old:Destroy() end
+            for _, ch in ipairs(c:GetChildren()) do
+                if ch:IsA("ScreenGui") and ch.Name:match("^Gui_%d+$") and ch ~= ScreenGui then
+                    pcall(function() ch:Destroy() end)
+                end
+            end
         end
     end
 end)
 
--- ===================== СОЗДАНИЕ GUI =====================
-local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "UniversalAimMenu"
-ScreenGui.ResetOnSpawn = false
-ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.IgnoreGuiInset = true
+-- ===================== WATCHDOG (возврат GUI если оторвалось) =====================
+local function reparentGui()
+    if not ScreenGui then return end
+    if ScreenGui.Parent then return end
 
--- Применяем защиту в зависимости от экзекутора
-if protectMethod == "syn.protect_gui" then
-    pcall(function() syn.protect_gui(ScreenGui) end)
-elseif protectMethod == "gethui" and hasProtectGui then
-    pcall(function() protect_gui(ScreenGui) end)
+    -- Сначала пробуем оригинального родителя
+    if guiParentRef then
+        if tryParent(ScreenGui, guiParentRef) then
+            print("[AimBot] GUI возвращено в " .. protectMethod)
+            return
+        end
+    end
+
+    -- gethui
+    if hasGethui then
+        local ok, hui = pcall(gethui)
+        if ok and hui and tryParent(ScreenGui, hui) then
+            protectMethod = "gethui"
+            guiParentRef = hui
+            print("[AimBot] GUI возвращено в gethui")
+            return
+        end
+    end
+
+    -- PlayerGui
+    local ok, pg = pcall(function() return player:FindFirstChild("PlayerGui") end)
+    if ok and pg and tryParent(ScreenGui, pg) then
+        protectMethod = "PlayerGui"
+        guiParentRef = pg
+        print("[AimBot] GUI возвращено в PlayerGui")
+    end
 end
 
-ScreenGui.Parent = guiParent
+task.spawn(function()
+    while true do
+        task.wait(3)
+        reparentGui()
+    end
+end)
 
--- FOV-круг (отдельно от меню)
+-- ===================== FOV-КРУГ =====================
 local FOVFrame = Instance.new("Frame")
 FOVFrame.Size = UDim2.new(0, Settings.fovRadius * 2, 0, Settings.fovRadius * 2)
 FOVFrame.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -133,10 +209,7 @@ FOVFrame.BackgroundTransparency = 1
 FOVFrame.BorderSizePixel = 0
 FOVFrame.Visible = Settings.showFOV
 FOVFrame.Parent = ScreenGui
-
-local FOVCorner = Instance.new("UICorner")
-FOVCorner.CornerRadius = UDim.new(1, 0)
-FOVCorner.Parent = FOVFrame
+Instance.new("UICorner", FOVFrame).CornerRadius = UDim.new(1, 0)
 
 local FOVStroke = Instance.new("UIStroke")
 FOVStroke.Color = Color3.fromRGB(90, 255, 120)
@@ -144,7 +217,7 @@ FOVStroke.Thickness = 1
 FOVStroke.Transparency = 0.4
 FOVStroke.Parent = FOVFrame
 
--- Главное окно
+-- ===================== ГЛАВНОЕ ОКНО =====================
 local Main = Instance.new("Frame")
 Main.Name = "Main"
 Main.Size = UDim2.new(0, 260, 0, 240)
@@ -154,17 +227,13 @@ Main.BorderSizePixel = 0
 Main.Active = true
 Main.Draggable = true
 Main.Parent = ScreenGui
-
-local MainCorner = Instance.new("UICorner")
-MainCorner.CornerRadius = UDim.new(0, 8)
-MainCorner.Parent = Main
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 8)
 
 local MainStroke = Instance.new("UIStroke")
 MainStroke.Color = Color3.fromRGB(80, 80, 100)
 MainStroke.Thickness = 1
 MainStroke.Parent = Main
 
--- Заголовок
 local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, 0, 0, 28)
 Title.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
@@ -174,10 +243,7 @@ Title.TextColor3 = Color3.fromRGB(220, 220, 255)
 Title.Font = Enum.Font.GothamBold
 Title.TextSize = 14
 Title.Parent = Main
-
-local TitleCorner = Instance.new("UICorner")
-TitleCorner.CornerRadius = UDim.new(0, 8)
-TitleCorner.Parent = Title
+Instance.new("UICorner", Title).CornerRadius = UDim.new(0, 8)
 
 -- ===================== ВКЛАДКИ =====================
 local TabsBar = Instance.new("Frame")
@@ -201,7 +267,6 @@ local TabFrames, TabButtons = {}, {}
 
 local function makeTab(name, titleText)
     local btn = Instance.new("TextButton")
-    btn.Name = name .. "Btn"
     btn.Size = UDim2.new(0, 78, 1, 0)
     btn.BackgroundColor3 = Color3.fromRGB(45, 45, 60)
     btn.BorderSizePixel = 0
@@ -214,7 +279,6 @@ local function makeTab(name, titleText)
     TabButtons[name] = btn
 
     local frame = Instance.new("Frame")
-    frame.Name = name
     frame.Size = UDim2.new(1, 0, 1, 0)
     frame.BackgroundTransparency = 1
     frame.Visible = false
@@ -325,7 +389,7 @@ end)
 -- ===================== ВКЛАДКА 2: ФИЛЬТРЫ =====================
 local filterTab = makeTab("filters", "Фильтры")
 
-makeField(filterTab, "Макс. дистанция (studs):", Settings.maxDistance, 0, "maxDistance", 50, 5000)
+makeField(filterTab, "Макс. дистанция:", Settings.maxDistance, 0, "maxDistance", 50, 5000)
 
 makeToggle(filterTab, "Wall Check", 46, Settings.wallCheck, function()
     Settings.wallCheck = not Settings.wallCheck
@@ -362,61 +426,96 @@ do
     end)
 end
 
--- ===================== ВКЛАДКА 3: ИНФО =====================
+-- ===================== ВКЛАДКА 3: ИНФО + ДИАГНОСТИКА =====================
 local infoTab = makeTab("info", "Инфо")
 
 local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, 0, 0, 18)
+statusLabel.Size = UDim2.new(1, 0, 0, 16)
 statusLabel.Position = UDim2.new(0, 0, 0, 0)
 statusLabel.BackgroundTransparency = 1
 statusLabel.Text = "Статус: ВЫКЛ"
 statusLabel.TextColor3 = Color3.fromRGB(255, 90, 90)
 statusLabel.Font = Enum.Font.Gotham
-statusLabel.TextSize = 12
+statusLabel.TextSize = 11
 statusLabel.TextXAlignment = Enum.TextXAlignment.Left
 statusLabel.Parent = infoTab
 
 local execLabel = Instance.new("TextLabel")
-execLabel.Size = UDim2.new(1, 0, 0, 18)
-execLabel.Position = UDim2.new(0, 0, 0, 22)
+execLabel.Size = UDim2.new(1, 0, 0, 14)
+execLabel.Position = UDim2.new(0, 0, 0, 18)
 execLabel.BackgroundTransparency = 1
 execLabel.Text = "Executor: " .. executorName
 execLabel.TextColor3 = Color3.fromRGB(180, 180, 200)
 execLabel.Font = Enum.Font.Gotham
-execLabel.TextSize = 11
+execLabel.TextSize = 10
 execLabel.TextXAlignment = Enum.TextXAlignment.Left
 execLabel.Parent = infoTab
 
 local protoLabel = Instance.new("TextLabel")
-protoLabel.Size = UDim2.new(1, 0, 0, 18)
-protoLabel.Position = UDim2.new(0, 0, 0, 44)
+protoLabel.Size = UDim2.new(1, 0, 0, 14)
+protoLabel.Position = UDim2.new(0, 0, 0, 34)
 protoLabel.BackgroundTransparency = 1
 protoLabel.Text = "GUI-режим: " .. protectMethod
 protoLabel.TextColor3 = Color3.fromRGB(180, 180, 200)
 protoLabel.Font = Enum.Font.Gotham
-protoLabel.TextSize = 11
+protoLabel.TextSize = 10
 protoLabel.TextXAlignment = Enum.TextXAlignment.Left
 protoLabel.Parent = infoTab
 
+local parentLabel = Instance.new("TextLabel")
+parentLabel.Size = UDim2.new(1, 0, 0, 14)
+parentLabel.Position = UDim2.new(0, 0, 0, 50)
+parentLabel.BackgroundTransparency = 1
+parentLabel.Text = "Parent: OK"
+parentLabel.TextColor3 = Color3.fromRGB(120, 220, 120)
+parentLabel.Font = Enum.Font.Gotham
+parentLabel.TextSize = 10
+parentLabel.TextXAlignment = Enum.TextXAlignment.Left
+parentLabel.Parent = infoTab
+
 local targetsLabel = Instance.new("TextLabel")
-targetsLabel.Size = UDim2.new(1, 0, 0, 18)
-targetsLabel.Position = UDim2.new(0, 0, 0, 66)
+targetsLabel.Size = UDim2.new(1, 0, 0, 16)
+targetsLabel.Position = UDim2.new(0, 0, 0, 68)
 targetsLabel.BackgroundTransparency = 1
 targetsLabel.Text = "Целей в FOV: 0"
 targetsLabel.TextColor3 = Color3.fromRGB(180, 180, 200)
 targetsLabel.Font = Enum.Font.Gotham
-targetsLabel.TextSize = 11
+targetsLabel.TextSize = 10
 targetsLabel.TextXAlignment = Enum.TextXAlignment.Left
 targetsLabel.Parent = infoTab
 
+-- Кнопка Force Re-parent
+local reparentBtn = Instance.new("TextButton")
+reparentBtn.Size = UDim2.new(1, 0, 0, 24)
+reparentBtn.Position = UDim2.new(0, 0, 0, 90)
+reparentBtn.BackgroundColor3 = Color3.fromRGB(120, 60, 60)
+reparentBtn.BorderSizePixel = 0
+reparentBtn.Text = "Force Re-parent (F2)"
+reparentBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+reparentBtn.Font = Enum.Font.Gotham
+reparentBtn.TextSize = 11
+reparentBtn.Parent = infoTab
+Instance.new("UICorner", reparentBtn).CornerRadius = UDim.new(0, 6)
+
+reparentBtn.MouseButton1Click:Connect(function()
+    if ScreenGui.Parent then
+        ScreenGui.Parent = nil
+    end
+    reparentGui()
+    parentLabel.Text = ScreenGui.Parent and "Parent: OK" or "Parent: LOST"
+    parentLabel.TextColor3 = ScreenGui.Parent
+        and Color3.fromRGB(120, 220, 120)
+        or  Color3.fromRGB(220, 100, 100)
+end)
+
 local hintLabel = Instance.new("TextLabel")
-hintLabel.Size = UDim2.new(1, 0, 0, 18)
-hintLabel.Position = UDim2.new(0, 0, 0, 94)
+hintLabel.Size = UDim2.new(1, 0, 0, 14)
+hintLabel.Position = UDim2.new(0, 0, 0, 118)
 hintLabel.BackgroundTransparency = 1
-hintLabel.Text = "Клавиша [ — быстрый вкл/выкл"
+hintLabel.Text = "[ — вкл/выкл · F2 — re-parent"
 hintLabel.TextColor3 = Color3.fromRGB(140, 140, 160)
 hintLabel.Font = Enum.Font.Gotham
-hintLabel.TextSize = 10
+hintLabel.TextSize = 9
 hintLabel.TextXAlignment = Enum.TextXAlignment.Left
 hintLabel.Parent = infoTab
 
@@ -451,11 +550,33 @@ UserInputService.InputBegan:Connect(function(input, gp)
     if input.KeyCode == Enum.KeyCode.LeftBracket then
         Settings.enabled = not Settings.enabled
         refresh()
+    elseif input.KeyCode == Enum.KeyCode.F2 then
+        if ScreenGui.Parent then ScreenGui.Parent = nil end
+        reparentGui()
+        parentLabel.Text = ScreenGui.Parent and "Parent: OK" or "Parent: LOST"
+        parentLabel.TextColor3 = ScreenGui.Parent
+            and Color3.fromRGB(120, 220, 120)
+            or  Color3.fromRGB(220, 100, 100)
     end
 end)
 
 refresh()
-print("[AimBot] GUI построено")
+
+-- Периодически обновляем статус Parent
+task.spawn(function()
+    while true do
+        task.wait(1)
+        if ScreenGui then
+            local ok = ScreenGui.Parent ~= nil
+            parentLabel.Text = ok and "Parent: OK" or "Parent: LOST"
+            parentLabel.TextColor3 = ok
+                and Color3.fromRGB(120, 220, 120)
+                or  Color3.fromRGB(220, 100, 100)
+        end
+    end
+end)
+
+print("[AimBot] GUI построено — parent: " .. protectMethod)
 
 -- ===================== ЛОГИКА AIMBOT =====================
 local function isAlive(plr)
@@ -542,9 +663,6 @@ local function aimAt(targetPart, dt)
     cam.CFrame = cam.CFrame:Lerp(targetCF, alpha * (dt * 60))
 end
 
--- ===================== ЦИКЛ ОБНОВЛЕНИЯ =====================
--- Основной — RenderStepped (лучшая плавность)
--- Fallback — Heartbeat (если RenderStepped недоступен)
 local function tick(dt)
     if not Settings.enabled then return end
     pcall(function()
@@ -557,19 +675,9 @@ end
 local okRender = pcall(function()
     RunService.RenderStepped:Connect(tick)
 end)
-
 if not okRender then
-    warn("[AimBot] RenderStepped недоступен — переключаюсь на Heartbeat")
+    warn("[AimBot] RenderStepped недоступен, переключаюсь на Heartbeat")
     RunService.Heartbeat:Connect(tick)
 end
-
--- ===================== УВЕДОМЛЕНИЕ О ЗАГРУЗКЕ =====================
-pcall(function()
-    game:GetService("StarterGui"):SetCore("SendNotification", {
-        Title = "AimBot",
-        Text = "Загружено на " .. executorName,
-        Duration = 3
-    })
-end)
 
 print("[AimBot] Запуск завершён — executor: " .. executorName .. ", GUI-режим: " .. protectMethod)
