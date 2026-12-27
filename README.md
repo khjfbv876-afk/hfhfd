@@ -1,5 +1,5 @@
 -- ==========================================
--- AimBot v4 — с Configs
+-- AimBot — v3 (fix RIVALS shaking + head aim)
 -- Клавиша [ — вкл/выкл
 -- ==========================================
 
@@ -16,10 +16,6 @@ end)
 local hasGethui     = type(gethui) == "function"
 local hasProtectGui = type(protect_gui) == "function"
 local hasSynProtect = (type(syn) == "table" and type(syn.protect_gui) == "function")
-local hasFileIO     = type(writefile) == "function"
-                  and type(readfile) == "function"
-                  and type(isfile) == "function"
-local hasDelfile    = type(delfile) == "function"
 
 -- ===================== СЕРВИСЫ =====================
 local Players          = game:GetService("Players")
@@ -32,105 +28,17 @@ local player           = Players.LocalPlayer
 local Settings = {
     enabled       = false,
     fovRadius     = 150,
-    smoothness    = 0.20,
+    smoothness    = 0.20,     -- ⬅️ снижено с 0.25 для стабильности
     teamCheck     = false,
     wallCheck     = false,
     targetPart    = "Head",
     showFOV       = true,
     maxDistance   = 2000,
-    headOffset    = 0,
-    fovHysteresis = 1.15,
-    stickiness    = true,
-    snapMode      = false,
+    headOffset    = 0,        -- ⬅️ НОВОЕ: вертикальный сдвиг головы
+    fovHysteresis = 1.15,     -- ⬅️ НОВОЕ: запас FOV для удержания цели
+    stickiness    = true,     -- ⬅️ НОВОЕ: не переключаться на другую цель
+    snapMode      = false,    -- ⬅️ НОВОЕ: мгновенный снап (для теста)
 }
-
--- ===================== CONFIG MANAGER =====================
-local CONFIG_PREFIX = "aimbot_cfg_"
-local MANIFEST      = "aimbot_manifest.txt"
-
-local function readManifest()
-    if not hasFileIO then return {} end
-    if not isfile(MANIFEST) then return {} end
-    local ok, content = pcall(readfile, MANIFEST)
-    if not ok or not content then return {} end
-    local list = {}
-    for line in content:gmatch("[^\r\n]+") do
-        if line ~= "" then table.insert(list, line) end
-    end
-    return list
-end
-
-local function writeManifest(list)
-    if not hasFileIO then return end
-    pcall(writefile, MANIFEST, table.concat(list, "\n"))
-end
-
-local function saveConfig(name)
-    if not hasFileIO then return false, "FileIO недоступен" end
-    if not name or name == "" then return false, "Имя пустое" end
-    if name:match("[^%w_%-]") then return false, "Только a-z, 0-9, -, _" end
-
-    local path = CONFIG_PREFIX .. name .. ".txt"
-    local lines = {}
-    for k, v in pairs(Settings) do
-        if type(v) == "boolean" then
-            table.insert(lines, k .. "=" .. tostring(v))
-        elseif type(v) == "number" then
-            table.insert(lines, k .. "=" .. tostring(v))
-        elseif type(v) == "string" then
-            table.insert(lines, k .. '="' .. v .. '"')
-        end
-    end
-    local ok, err = pcall(writefile, path, table.concat(lines, "\n"))
-    if not ok then return false, tostring(err) end
-
-    local manifest = readManifest()
-    local exists = false
-    for _, n in ipairs(manifest) do
-        if n == name then exists = true; break end
-    end
-    if not exists then
-        table.insert(manifest, name)
-        writeManifest(manifest)
-    end
-    return true
-end
-
-local function loadConfig(name)
-    if not hasFileIO then return false, "FileIO недоступен" end
-    local path = CONFIG_PREFIX .. name .. ".txt"
-    if not isfile(path) then return false, "Файл не найден" end
-    local ok, content = pcall(readfile, path)
-    if not ok or not content then return false, "Ошибка чтения" end
-    for line in content:gmatch("[^\r\n]+") do
-        local k, v = line:match("^([%w_]+)=(.+)$")
-        if k then
-            if v == "true" then Settings[k] = true
-            elseif v == "false" then Settings[k] = false
-            elseif v:match('^".*"$') then Settings[k] = v:match('^"(.*)"$')
-            else
-                local num = tonumber(v)
-                if num then Settings[k] = num end
-            end
-        end
-    end
-    return true
-end
-
-local function deleteConfig(name)
-    if not hasFileIO then return false end
-    local path = CONFIG_PREFIX .. name .. ".txt"
-    if hasDelfile and isfile(path) then
-        pcall(delfile, path)
-    end
-    local manifest = readManifest()
-    local newManifest = {}
-    for _, n in ipairs(manifest) do
-        if n ~= name then table.insert(newManifest, n) end
-    end
-    writeManifest(newManifest)
-    return true
-end
 
 -- ===================== СОЗДАНИЕ GUI =====================
 local function newScreenGui()
@@ -193,30 +101,6 @@ if not ScreenGui then
     return
 end
 
--- ===================== WATCHDOG =====================
-local function reparentGui()
-    if not ScreenGui or ScreenGui.Parent then return end
-    if guiParentRef and tryParent(ScreenGui, guiParentRef) then return end
-    if hasGethui then
-        local ok, hui = pcall(gethui)
-        if ok and hui and tryParent(ScreenGui, hui) then
-            protectMethod, guiParentRef = "gethui", hui
-            return
-        end
-    end
-    local ok, pg = pcall(function() return player:FindFirstChild("PlayerGui") end)
-    if ok and pg and tryParent(ScreenGui, pg) then
-        protectMethod, guiParentRef = "PlayerGui", pg
-    end
-end
-
-task.spawn(function()
-    while true do
-        task.wait(3)
-        reparentGui()
-    end
-end)
-
 -- ===================== FOV-КРУГ =====================
 local FOVFrame = Instance.new("Frame")
 FOVFrame.Size = UDim2.new(0, Settings.fovRadius * 2, 0, Settings.fovRadius * 2)
@@ -236,7 +120,7 @@ FOVStroke.Parent = FOVFrame
 
 -- ===================== ОКНО =====================
 local Main = Instance.new("Frame")
-Main.Size = UDim2.new(0, 290, 0, 270)
+Main.Size = UDim2.new(0, 260, 0, 260)
 Main.Position = UDim2.new(0, 20, 0, 20)
 Main.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
 Main.BorderSizePixel = 0
@@ -261,7 +145,7 @@ Title.TextSize = 14
 Title.Parent = Main
 Instance.new("UICorner", Title).CornerRadius = UDim.new(0, 8)
 
--- ===================== ВКЛАДКИ (5 штук) =====================
+-- ===================== ВКЛАДКИ (4 штуки) =====================
 local TabsBar = Instance.new("Frame")
 TabsBar.Size = UDim2.new(1, -10, 0, 26)
 TabsBar.Position = UDim2.new(0, 5, 0, 32)
@@ -270,7 +154,7 @@ TabsBar.Parent = Main
 
 local TabsLayout = Instance.new("UIListLayout")
 TabsLayout.FillDirection = Enum.FillDirection.Horizontal
-TabsLayout.Padding = UDim.new(0, 2)
+TabsLayout.Padding = UDim.new(0, 3)
 TabsLayout.Parent = TabsBar
 
 local Content = Instance.new("Frame")
@@ -281,9 +165,9 @@ Content.Parent = Main
 
 local TabFrames, TabButtons = {}, {}
 
-local function makeTab(name, titleText, width)
+local function makeTab(name, titleText)
     local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(0, width or 52, 1, 0)
+    btn.Size = UDim2.new(0, 60, 1, 0)
     btn.BackgroundColor3 = Color3.fromRGB(45, 45, 60)
     btn.BorderSizePixel = 0
     btn.Text = titleText
@@ -313,12 +197,6 @@ local function makeTab(name, titleText, width)
     return frame
 end
 
--- ===================== ССЫЛКИ НА UI (для syncUI) =====================
-local fieldRefs  = {}   -- [key] = TextBox
-local toggleRefs = {}   -- [key] = function() update visual end
-local partBtnRef = nil
-
--- ===================== ХЕЛПЕРЫ =====================
 local function makeField(parent, labelText, value, yPos, key, minV, maxV, onAfter)
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(1, 0, 0, 15)
@@ -355,36 +233,29 @@ local function makeField(parent, labelText, value, yPos, key, minV, maxV, onAfte
         end
     end)
 
-    fieldRefs[key] = box
     return box
 end
 
-local function makeToggle(parent, labelText, yPos, key, after)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 0, 24)
-    btn.Position = UDim2.new(0, 0, 0, yPos)
-    btn.BorderSizePixel = 0
-    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    btn.Font = Enum.Font.Gotham
-    btn.TextSize = 11
-    btn.Parent = parent
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+local function makeToggle(parent, labelText, yPos, initial, onClick)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, 0, 0, 24)
+    b.Position = UDim2.new(0, 0, 0, yPos)
+    b.BackgroundColor3 = initial and Color3.fromRGB(40, 140, 70) or Color3.fromRGB(50, 50, 65)
+    b.BorderSizePixel = 0
+    b.Text = labelText .. ": " .. (initial and "ВКЛ" or "ВЫКЛ")
+    b.TextColor3 = Color3.fromRGB(255, 255, 255)
+    b.Font = Enum.Font.Gotham
+    b.TextSize = 11
+    b.Parent = parent
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
 
-    local function update()
-        local v = Settings[key]
-        btn.Text = labelText .. ": " .. (v and "ВКЛ" or "ВЫКЛ")
-        btn.BackgroundColor3 = v and Color3.fromRGB(40, 140, 70) or Color3.fromRGB(50, 50, 65)
-    end
-
-    btn.MouseButton1Click:Connect(function()
-        Settings[key] = not Settings[key]
-        update()
-        if after then pcall(after) end
+    b.MouseButton1Click:Connect(function()
+        local new = onClick()
+        b.Text = labelText .. ": " .. (new and "ВКЛ" or "ВЫКЛ")
+        b.BackgroundColor3 = new and Color3.fromRGB(40, 140, 70) or Color3.fromRGB(50, 50, 65)
     end)
 
-    toggleRefs[key] = update
-    update()
-    return btn
+    return b
 end
 
 -- ===================== ВКЛАДКА 1: AIM =====================
@@ -415,8 +286,15 @@ local filterTab = makeTab("filters", "Filters")
 
 makeField(filterTab, "Макс. дистанция:", Settings.maxDistance, 0, "maxDistance", 50, 5000)
 
-makeToggle(filterTab, "Wall Check", 40, "wallCheck")
-makeToggle(filterTab, "Team Check", 70, "teamCheck")
+makeToggle(filterTab, "Wall Check", 40, Settings.wallCheck, function()
+    Settings.wallCheck = not Settings.wallCheck
+    return Settings.wallCheck
+end)
+
+makeToggle(filterTab, "Team Check", 70, Settings.teamCheck, function()
+    Settings.teamCheck = not Settings.teamCheck
+    return Settings.teamCheck
+end)
 
 do
     local partBtn = Instance.new("TextButton")
@@ -441,192 +319,30 @@ do
         Settings.targetPart = order[idx]
         partBtn.Text = "Цель: " .. Settings.targetPart
     end)
-
-    partBtnRef = partBtn
 end
 
 -- ===================== ВКЛАДКА 3: ADVANCED =====================
-local advTab = makeTab("advanced", "Adv")
+local advTab = makeTab("advanced", "Advanced")
 
-makeToggle(advTab, "FOV-круг", 0, "showFOV", function()
+makeToggle(advTab, "FOV-круг", 0, Settings.showFOV, function()
+    Settings.showFOV = not Settings.showFOV
     FOVFrame.Visible = Settings.showFOV
+    return Settings.showFOV
 end)
 
 makeField(advTab, "FOV запас (1 – 1.5):", Settings.fovHysteresis, 30, "fovHysteresis", 1, 1.5)
 
-makeToggle(advTab, "Sticky target", 70, "stickiness")
-makeToggle(advTab, "Snap mode", 100, "snapMode")
-
--- ===================== ВКЛАДКА 4: CONFIGS =====================
-local cfgTab = makeTab("configs", "Cfg")
-
-local cfgNameBox = Instance.new("TextBox")
-cfgNameBox.Size = UDim2.new(1, 0, 0, 22)
-cfgNameBox.Position = UDim2.new(0, 0, 0, 0)
-cfgNameBox.BackgroundColor3 = Color3.fromRGB(40, 40, 52)
-cfgNameBox.BorderSizePixel = 0
-cfgNameBox.Text = ""
-cfgNameBox.PlaceholderText = "имя конфига"
-cfgNameBox.TextColor3 = Color3.fromRGB(255, 255, 255)
-cfgNameBox.PlaceholderColor3 = Color3.fromRGB(130, 130, 150)
-cfgNameBox.Font = Enum.Font.Gotham
-cfgNameBox.TextSize = 11
-cfgNameBox.Parent = cfgTab
-Instance.new("UICorner", cfgNameBox).CornerRadius = UDim.new(0, 6)
-
-local saveBtn = Instance.new("TextButton")
-saveBtn.Size = UDim2.new(0.5, -2, 0, 22)
-saveBtn.Position = UDim2.new(0, 0, 0, 26)
-saveBtn.BackgroundColor3 = Color3.fromRGB(40, 140, 70)
-saveBtn.BorderSizePixel = 0
-saveBtn.Text = "Сохранить"
-saveBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-saveBtn.Font = Enum.Font.GothamBold
-saveBtn.TextSize = 11
-saveBtn.Parent = cfgTab
-Instance.new("UICorner", saveBtn).CornerRadius = UDim.new(0, 6)
-
-local refreshBtn = Instance.new("TextButton")
-refreshBtn.Size = UDim2.new(0.5, -2, 0, 22)
-refreshBtn.Position = UDim2.new(0.5, 2, 0, 26)
-refreshBtn.BackgroundColor3 = Color3.fromRGB(60, 80, 120)
-refreshBtn.BorderSizePixel = 0
-refreshBtn.Text = "Обновить"
-refreshBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-refreshBtn.Font = Enum.Font.Gotham
-refreshBtn.TextSize = 11
-refreshBtn.Parent = cfgTab
-Instance.new("UICorner", refreshBtn).CornerRadius = UDim.new(0, 6)
-
-local cfgStatus = Instance.new("TextLabel")
-cfgStatus.Size = UDim2.new(1, 0, 0, 16)
-cfgStatus.Position = UDim2.new(0, 0, 0, 52)
-cfgStatus.BackgroundTransparency = 1
-cfgStatus.Text = hasFileIO and "FileIO: OK" or "FileIO: НЕДОСТУПЕН"
-cfgStatus.TextColor3 = hasFileIO and Color3.fromRGB(120, 220, 120) or Color3.fromRGB(255, 120, 120)
-cfgStatus.Font = Enum.Font.Gotham
-cfgStatus.TextSize = 10
-cfgStatus.TextXAlignment = Enum.TextXAlignment.Left
-cfgStatus.Parent = cfgTab
-
-local cfgList = Instance.new("Frame")
-cfgList.Size = UDim2.new(1, 0, 1, -72)
-cfgList.Position = UDim2.new(0, 0, 0, 72)
-cfgList.BackgroundTransparency = 1
-cfgList.Parent = cfgTab
-
-local function setCfgStatus(text, ok)
-    cfgStatus.Text = text
-    cfgStatus.TextColor3 = ok
-        and Color3.fromRGB(120, 220, 120)
-        or  Color3.fromRGB(255, 120, 120)
-end
-
-local function rebuildConfigList()
-    for _, c in ipairs(cfgList:GetChildren()) do
-        c:Destroy()
-    end
-
-    if not hasFileIO then
-        local l = Instance.new("TextLabel")
-        l.Size = UDim2.new(1, 0, 0, 20)
-        l.BackgroundTransparency = 1
-        l.Text = "Нужны writefile/readfile/isfile"
-        l.TextColor3 = Color3.fromRGB(255, 120, 120)
-        l.Font = Enum.Font.Gotham
-        l.TextSize = 10
-        l.Parent = cfgList
-        return
-    end
-
-    local configs = readManifest()
-    if #configs == 0 then
-        local l = Instance.new("TextLabel")
-        l.Size = UDim2.new(1, 0, 0, 20)
-        l.BackgroundTransparency = 1
-        l.Text = "Нет сохранённых конфигов"
-        l.TextColor3 = Color3.fromRGB(140, 140, 160)
-        l.Font = Enum.Font.Gotham
-        l.TextSize = 10
-        l.Parent = cfgList
-        return
-    end
-
-    local count = 0
-    for _, name in ipairs(configs) do
-        if count >= 5 then break end
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, 0, 0, 24)
-        row.Position = UDim2.new(0, 0, 0, count * 26)
-        row.BackgroundTransparency = 1
-        row.Parent = cfgList
-
-        local loadBtn = Instance.new("TextButton")
-        loadBtn.Size = UDim2.new(1, -28, 1, 0)
-        loadBtn.BackgroundColor3 = Color3.fromRGB(50, 70, 100)
-        loadBtn.BorderSizePixel = 0
-        loadBtn.Text = name
-        loadBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-        loadBtn.Font = Enum.Font.Gotham
-        loadBtn.TextSize = 11
-        loadBtn.Parent = row
-        Instance.new("UICorner", loadBtn).CornerRadius = UDim.new(0, 5)
-
-        loadBtn.MouseButton1Click:Connect(function()
-            local ok, err = loadConfig(name)
-            if ok then
-                syncUI()
-                setCfgStatus("Загружено: " .. name, true)
-            else
-                setCfgStatus("Ошибка: " .. tostring(err), false)
-            end
-        end)
-
-        local delBtn = Instance.new("TextButton")
-        delBtn.Size = UDim2.new(0, 24, 1, 0)
-        delBtn.Position = UDim2.new(1, -24, 0, 0)
-        delBtn.BackgroundColor3 = Color3.fromRGB(120, 50, 50)
-        delBtn.BorderSizePixel = 0
-        delBtn.Text = "×"
-        delBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-        delBtn.Font = Enum.Font.GothamBold
-        delBtn.TextSize = 14
-        delBtn.Parent = row
-        Instance.new("UICorner", delBtn).CornerRadius = UDim.new(0, 5)
-
-        delBtn.MouseButton1Click:Connect(function()
-            deleteConfig(name)
-            rebuildConfigList()
-            setCfgStatus("Удалён: " .. name, true)
-        end)
-
-        count = count + 1
-    end
-end
-
-saveBtn.MouseButton1Click:Connect(function()
-    local name = cfgNameBox.Text:gsub("%s+", "")
-    if name == "" then
-        setCfgStatus("Введи имя", false)
-        return
-    end
-    local ok, err = saveConfig(name)
-    if ok then
-        setCfgStatus("Сохранено: " .. name, true)
-        rebuildConfigList()
-    else
-        setCfgStatus("Ошибка: " .. tostring(err), false)
-    end
+makeToggle(advTab, "Sticky target", 70, Settings.stickiness, function()
+    Settings.stickiness = not Settings.stickiness
+    return Settings.stickiness
 end)
 
-refreshBtn.MouseButton1Click:Connect(function()
-    rebuildConfigList()
-    setCfgStatus(hasFileIO and "Список обновлён" or "FileIO недоступен", hasFileIO)
+makeToggle(advTab, "Snap mode (мгновенно)", 100, Settings.snapMode, function()
+    Settings.snapMode = not Settings.snapMode
+    return Settings.snapMode
 end)
 
-rebuildConfigList()
-
--- ===================== ВКЛАДКА 5: INFO =====================
+-- ===================== ВКЛАДКА 4: INFO =====================
 local infoTab = makeTab("info", "Info")
 
 local statusLabel = Instance.new("TextLabel")
@@ -697,40 +413,6 @@ hintLabel.Parent = infoTab
 
 TabButtons["aim"].BackgroundColor3 = Color3.fromRGB(60, 90, 150)
 TabFrames["aim"].Visible = true
-
--- ===================== SYNC UI ПОСЛЕ ЗАГРУЗКИ КОНФИГА =====================
-function syncUI()
-    for k, box in pairs(fieldRefs) do
-        if Settings[k] ~= nil then
-            box.Text = tostring(Settings[k])
-        end
-    end
-    for _, update in pairs(toggleRefs) do
-        update()
-    end
-    if partBtnRef then
-        partBtnRef.Text = "Цель: " .. Settings.targetPart
-    end
-    pcall(function()
-        FOVFrame.Size = UDim2.new(0, Settings.fovRadius * 2, 0, Settings.fovRadius * 2)
-        FOVFrame.Visible = Settings.showFOV
-        FOVStroke.Color = Settings.enabled
-            and Color3.fromRGB(90, 255, 120)
-            or  Color3.fromRGB(255, 90, 90)
-    end)
-    -- Aim-кнопка и статус
-    if Settings.enabled then
-        statusLabel.Text = "Статус: ВКЛ"
-        statusLabel.TextColor3 = Color3.fromRGB(90, 255, 120)
-        toggleBtn.Text = "Выключить"
-        toggleBtn.BackgroundColor3 = Color3.fromRGB(40, 140, 70)
-    else
-        statusLabel.Text = "Статус: ВЫКЛ"
-        statusLabel.TextColor3 = Color3.fromRGB(255, 90, 90)
-        toggleBtn.Text = "Включить"
-        toggleBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 80)
-    end
-end
 
 -- ===================== ЛОГИКА ИНТЕРФЕЙСА =====================
 local function refresh()
@@ -804,6 +486,7 @@ local function getTargetPart(char)
     return char:FindFirstChild(Settings.targetPart) or char:FindFirstChild("HumanoidRootPart")
 end
 
+-- Возвращает позицию для наведения с учётом headOffset
 local function getAimPosition(part)
     if not part then return nil end
     local pos = part.Position
@@ -813,6 +496,7 @@ local function getAimPosition(part)
     return pos
 end
 
+-- ⬇️ СТИКИ-ТАРГЕТ: удерживаем текущую цель, пока она валидна
 local lockedPlayer, lockedPart = nil, nil
 
 local function findBestTarget()
@@ -826,6 +510,7 @@ local function findBestTarget()
     local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
     local hysteresis = Settings.fovHysteresis or 1.15
 
+    -- Проверяем, валидна ли текущая залоченная цель
     if Settings.stickiness and lockedPlayer and lockedPart and lockedPart.Parent then
         local stillValid = false
         pcall(function()
@@ -835,6 +520,7 @@ local function findBestTarget()
                     local vec, onScreen = cam:WorldToViewportPoint(aimPos)
                     if onScreen and vec.Z > 0 then
                         local d = (Vector2.new(vec.X, vec.Y) - center).Magnitude
+                        -- FOV-гистерезис: цель может быть чуть дальше радиуса
                         if d <= Settings.fovRadius * hysteresis then
                             stillValid = true
                         end
@@ -847,6 +533,7 @@ local function findBestTarget()
         end
     end
 
+    -- Сканируем заново
     lockedPlayer, lockedPart = nil, nil
     local bestPart, bestPlayer, bestDist, count = nil, nil, math.huge, 0
 
@@ -879,6 +566,7 @@ local function findBestTarget()
     return bestPart, count, bestPlayer
 end
 
+-- ⬇️ ФИКС: frame-rate independent smoothing (не превышает 1 даже при 30 FPS)
 local function aimAt(targetPart, dt)
     local cam = Workspace.CurrentCamera
     if not cam or not targetPart then return end
@@ -894,9 +582,12 @@ local function aimAt(targetPart, dt)
         return
     end
 
+    -- Точная формула: alpha = 1 - exp(-k*dt), где k = -60*ln(1-s)
+    -- Всегда < 1, не экстраполирует, работает стабильно при любом FPS
     local s = math.clamp(Settings.smoothness, 0.01, 0.99)
     local k = -60 * math.log(1 - s)
     local alpha = math.clamp(1 - math.exp(-k * dt), 0, 1)
+
     cam.CFrame = cam.CFrame:Lerp(targetCF, alpha)
 end
 
@@ -904,6 +595,7 @@ end
 local lastFpsTime, frameCount, currentFps = 0, 0, 0
 
 local function tick(dt)
+    -- FPS-счётчик
     frameCount = frameCount + 1
     lastFpsTime = lastFpsTime + dt
     if lastFpsTime >= 1 then
@@ -925,18 +617,24 @@ local function tick(dt)
     end)
 end
 
+-- ⬇️ ФИКС: BindToRenderStep с приоритетом ПОСЛЕ камеры
+-- Камера Roblox обновляется на RenderPriority.Camera (200).
+-- Мы встаём на 201, чтобы наши изменения не затирались.
 local bound = pcall(function()
     RunService:BindToRenderStep(
         "AimBot_AimLoop",
         Enum.RenderPriority.Camera.Value + 1,
-        function(dt) pcall(tick, dt) end
+        function(dt)
+            pcall(tick, dt)
+        end
     )
 end)
 
 if not bound then
-    RunService.RenderStepped:Connect(function(dt) pcall(tick, dt) end)
+    warn("[AimBot] BindToRenderStep недоступен, fallback на RenderStepped")
+    RunService.RenderStepped:Connect(function(dt)
+        pcall(tick, dt)
+    end)
 end
 
-print("[AimBot v4] executor=" .. executorName
-    .. " · GUI=" .. protectMethod
-    .. " · FileIO=" .. tostring(hasFileIO))
+print("[AimBot] v3 запущен · executor=" .. executorName .. " · GUI=" .. protectMethod)
