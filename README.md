@@ -1,13 +1,30 @@
--- Solara v3 AimBot — вкладки, по 4 настройки в каждой
--- Клавиша [ для вкл/выкл
+-- ==========================================
+-- AimBot — универсальная версия (вкладки)
+-- Работает на всех экзекуторах: Synapse X, Script-Ware, Krnl, Fluxus,
+-- Solara, AWP, Hydrogen, Arceus X, Delta, Codex и др.
+-- Клавиша [ — быстрый вкл/выкл
+-- ==========================================
 
--- ===================== ИДЕНТИФИКАЦИЯ =====================
+-- ===================== ИДЕНТИФИКАЦИЯ ЭКЗЕКУТОРА =====================
 local executorName = "Unknown"
-if identifyexecutor then
-    local ok, name = pcall(identifyexecutor)
-    if ok and name then executorName = tostring(name) end
-end
-print("[Solara Aim] Executor: " .. executorName)
+pcall(function()
+    if identifyexecutor then
+        executorName = tostring(identifyexecutor())
+    elseif getexecutorname then
+        executorName = tostring(getexecutorname())
+    elseif syn and syn.get_identity then
+        executorName = "Synapse (legacy)"
+    end
+end)
+
+local hasGethui     = type(gethui) == "function"
+local hasProtectGui = type(protect_gui) == "function"
+local hasSynProtect = (type(syn) == "table" and type(syn.protect_gui) == "function")
+
+print("[AimBot] Executor: " .. executorName)
+print("[AimBot] gethui=" .. tostring(hasGethui)
+    .. " protect_gui=" .. tostring(hasProtectGui)
+    .. " syn.protect_gui=" .. tostring(hasSynProtect))
 
 -- ===================== СЕРВИСЫ =====================
 local Players          = game:GetService("Players")
@@ -28,36 +45,83 @@ local Settings = {
     maxDistance  = 2000,
 }
 
--- ===================== РОДИТЕЛЬ GUI =====================
+-- ===================== ВЫБОР ЗАЩИЩЁННОГО РОДИТЕЛЯ GUI =====================
 local guiParent = nil
-if type(gethui) == "function" then
+local protectMethod = "none"
+
+-- 1. gethui() — Synapse, Script-Ware, Krnl, Fluxus, Solara, AWP, Hydrogen
+if not guiParent and hasGethui then
     local ok, hui = pcall(gethui)
-    if ok and hui then guiParent = hui; print("[Solara Aim] parent: gethui()") end
+    if ok and hui then
+        guiParent = hui
+        protectMethod = "gethui"
+    end
 end
-if not guiParent then
-    local ok, pg = pcall(function() return player:WaitForChild("PlayerGui", 5) end)
-    if ok and pg then guiParent = pg; print("[Solara Aim] parent: PlayerGui") end
+
+-- 2. syn.protect_gui + CoreGui — старые Synapse
+if not guiParent and hasSynProtect then
+    local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+    if ok and cg then
+        guiParent = cg
+        protectMethod = "syn.protect_gui"
+    end
 end
+
+-- 3. CoreGui напрямую
 if not guiParent then
     local ok, cg = pcall(function() return game:GetService("CoreGui") end)
-    if ok and cg then guiParent = cg; print("[Solara Aim] parent: CoreGui") end
+    if ok and cg then
+        guiParent = cg
+        protectMethod = "CoreGui"
+    end
 end
+
+-- 4. PlayerGui — базовый fallback (работает везде)
 if not guiParent then
-    warn("[Solara Aim] Нет родителя GUI — стоп")
+    local ok, pg = pcall(function() return player:WaitForChild("PlayerGui", 5) end)
+    if ok and pg then
+        guiParent = pg
+        protectMethod = "PlayerGui"
+    end
+end
+
+if not guiParent then
+    warn("[AimBot] Нет доступного родителя GUI — остановка")
     return
 end
 
--- Удаляем старое
+print("[AimBot] GUI parent: " .. protectMethod)
+
+-- Удаляем старое меню (во всех возможных контейнерах)
 pcall(function()
-    local old = guiParent:FindFirstChild("SolaraAimMenu")
-    if old then old:Destroy() end
+    local containers = {guiParent}
+    local okPg, pg = pcall(function() return player:FindFirstChild("PlayerGui") end)
+    if okPg and pg then table.insert(containers, pg) end
+    local okCg, cg = pcall(function() return game:GetService("CoreGui") end)
+    if okCg and cg then table.insert(containers, cg) end
+
+    for _, c in ipairs(containers) do
+        if c then
+            local old = c:FindFirstChild("UniversalAimMenu")
+            if old then old:Destroy() end
+        end
+    end
 end)
 
 -- ===================== СОЗДАНИЕ GUI =====================
 local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "SolaraAimMenu"
+ScreenGui.Name = "UniversalAimMenu"
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.IgnoreGuiInset = true
+
+-- Применяем защиту в зависимости от экзекутора
+if protectMethod == "syn.protect_gui" then
+    pcall(function() syn.protect_gui(ScreenGui) end)
+elseif protectMethod == "gethui" and hasProtectGui then
+    pcall(function() protect_gui(ScreenGui) end)
+end
+
 ScreenGui.Parent = guiParent
 
 -- FOV-круг (отдельно от меню)
@@ -105,7 +169,7 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, 0, 0, 28)
 Title.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
 Title.BorderSizePixel = 0
-Title.Text = "Solara AimBot"
+Title.Text = "AimBot"
 Title.TextColor3 = Color3.fromRGB(220, 220, 255)
 Title.Font = Enum.Font.GothamBold
 Title.TextSize = 14
@@ -127,18 +191,14 @@ TabsLayout.FillDirection = Enum.FillDirection.Horizontal
 TabsLayout.Padding = UDim.new(0, 4)
 TabsLayout.Parent = TabsBar
 
--- Контейнер для содержимого вкладок
 local Content = Instance.new("Frame")
 Content.Size = UDim2.new(1, -10, 1, -66)
 Content.Position = UDim2.new(0, 5, 0, 62)
 Content.BackgroundTransparency = 1
 Content.Parent = Main
 
--- Хранилища
-local TabFrames   = {}   -- [name] = Frame
-local TabButtons  = {}   -- [name] = TextButton
+local TabFrames, TabButtons = {}, {}
 
--- Создание вкладки
 local function makeTab(name, titleText)
     local btn = Instance.new("TextButton")
     btn.Name = name .. "Btn"
@@ -150,9 +210,7 @@ local function makeTab(name, titleText)
     btn.Font = Enum.Font.GothamBold
     btn.TextSize = 11
     btn.Parent = TabsBar
-    local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, 5)
-    c.Parent = btn
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
     TabButtons[name] = btn
 
     local frame = Instance.new("Frame")
@@ -175,9 +233,7 @@ local function makeTab(name, titleText)
     return frame
 end
 
--- ===================== ХЕЛПЕРЫ ДЛЯ КОНТРОЛОВ =====================
-
--- Строка: Label + TextBox
+-- ===================== ХЕЛПЕРЫ =====================
 local function makeField(parent, labelText, value, yPos, key, minV, maxV, onAfter)
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(1, 0, 0, 16)
@@ -200,9 +256,7 @@ local function makeField(parent, labelText, value, yPos, key, minV, maxV, onAfte
     box.Font = Enum.Font.Gotham
     box.TextSize = 12
     box.Parent = parent
-    local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, 6)
-    c.Parent = box
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
 
     box.FocusLost:Connect(function()
         local n = tonumber(box.Text)
@@ -219,7 +273,6 @@ local function makeField(parent, labelText, value, yPos, key, minV, maxV, onAfte
     return box
 end
 
--- Кнопка-переключатель
 local function makeToggle(parent, labelText, yPos, initial, onClick)
     local b = Instance.new("TextButton")
     b.Size = UDim2.new(1, 0, 0, 26)
@@ -231,9 +284,7 @@ local function makeToggle(parent, labelText, yPos, initial, onClick)
     b.Font = Enum.Font.Gotham
     b.TextSize = 12
     b.Parent = parent
-    local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, 6)
-    c.Parent = b
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
 
     b.MouseButton1Click:Connect(function()
         local new = onClick()
@@ -244,7 +295,7 @@ local function makeToggle(parent, labelText, yPos, initial, onClick)
     return b
 end
 
--- ===================== ВКЛАДКА 1: ОСНОВНОЕ (4 настройки) =====================
+-- ===================== ВКЛАДКА 1: ОСНОВНОЕ =====================
 local aimTab = makeTab("aim", "Основное")
 
 local toggleBtn = Instance.new("TextButton")
@@ -257,7 +308,7 @@ toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 toggleBtn.Font = Enum.Font.GothamBold
 toggleBtn.TextSize = 13
 toggleBtn.Parent = aimTab
-local tc = Instance.new("UICorner"); tc.CornerRadius = UDim.new(0, 6); tc.Parent = toggleBtn
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 6)
 
 makeField(aimTab, "Радиус FOV (px):", Settings.fovRadius, 38, "fovRadius", 10, 800, function()
     FOVFrame.Size = UDim2.new(0, Settings.fovRadius * 2, 0, Settings.fovRadius * 2)
@@ -271,7 +322,7 @@ makeToggle(aimTab, "FOV-круг", 130, Settings.showFOV, function()
     return Settings.showFOV
 end)
 
--- ===================== ВКЛАДКА 2: ФИЛЬТРЫ (4 настройки) =====================
+-- ===================== ВКЛАДКА 2: ФИЛЬТРЫ =====================
 local filterTab = makeTab("filters", "Фильтры")
 
 makeField(filterTab, "Макс. дистанция (studs):", Settings.maxDistance, 0, "maxDistance", 50, 5000)
@@ -286,31 +337,32 @@ makeToggle(filterTab, "Team Check", 78, Settings.teamCheck, function()
     return Settings.teamCheck
 end)
 
--- Target Part — циклический переключатель
-local partBtn = Instance.new("TextButton")
-partBtn.Size = UDim2.new(1, 0, 0, 26)
-partBtn.Position = UDim2.new(0, 0, 0, 110)
-partBtn.BackgroundColor3 = Color3.fromRGB(50, 70, 100)
-partBtn.BorderSizePixel = 0
-partBtn.Text = "Цель: " .. Settings.targetPart
-partBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-partBtn.Font = Enum.Font.Gotham
-partBtn.TextSize = 12
-partBtn.Parent = filterTab
-local pc = Instance.new("UICorner"); pc.CornerRadius = UDim.new(0, 6); pc.Parent = partBtn
-
-local partOrder = {"Head", "HumanoidRootPart", "UpperTorso", "Torso"}
-partBtn.MouseButton1Click:Connect(function()
-    local idx = 1
-    for i, p in ipairs(partOrder) do
-        if p == Settings.targetPart then idx = i; break end
-    end
-    idx = idx % #partOrder + 1
-    Settings.targetPart = partOrder[idx]
+do
+    local partBtn = Instance.new("TextButton")
+    partBtn.Size = UDim2.new(1, 0, 0, 26)
+    partBtn.Position = UDim2.new(0, 0, 0, 110)
+    partBtn.BackgroundColor3 = Color3.fromRGB(50, 70, 100)
+    partBtn.BorderSizePixel = 0
     partBtn.Text = "Цель: " .. Settings.targetPart
-end)
+    partBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    partBtn.Font = Enum.Font.Gotham
+    partBtn.TextSize = 12
+    partBtn.Parent = filterTab
+    Instance.new("UICorner", partBtn).CornerRadius = UDim.new(0, 6)
 
--- ===================== ВКЛАДКА 3: ИНФО (3 строки) =====================
+    local order = {"Head", "HumanoidRootPart", "UpperTorso", "Torso"}
+    partBtn.MouseButton1Click:Connect(function()
+        local idx = 1
+        for i, p in ipairs(order) do
+            if p == Settings.targetPart then idx = i; break end
+        end
+        idx = idx % #order + 1
+        Settings.targetPart = order[idx]
+        partBtn.Text = "Цель: " .. Settings.targetPart
+    end)
+end
+
+-- ===================== ВКЛАДКА 3: ИНФО =====================
 local infoTab = makeTab("info", "Инфо")
 
 local statusLabel = Instance.new("TextLabel")
@@ -335,9 +387,20 @@ execLabel.TextSize = 11
 execLabel.TextXAlignment = Enum.TextXAlignment.Left
 execLabel.Parent = infoTab
 
+local protoLabel = Instance.new("TextLabel")
+protoLabel.Size = UDim2.new(1, 0, 0, 18)
+protoLabel.Position = UDim2.new(0, 0, 0, 44)
+protoLabel.BackgroundTransparency = 1
+protoLabel.Text = "GUI-режим: " .. protectMethod
+protoLabel.TextColor3 = Color3.fromRGB(180, 180, 200)
+protoLabel.Font = Enum.Font.Gotham
+protoLabel.TextSize = 11
+protoLabel.TextXAlignment = Enum.TextXAlignment.Left
+protoLabel.Parent = infoTab
+
 local targetsLabel = Instance.new("TextLabel")
 targetsLabel.Size = UDim2.new(1, 0, 0, 18)
-targetsLabel.Position = UDim2.new(0, 0, 0, 44)
+targetsLabel.Position = UDim2.new(0, 0, 0, 66)
 targetsLabel.BackgroundTransparency = 1
 targetsLabel.Text = "Целей в FOV: 0"
 targetsLabel.TextColor3 = Color3.fromRGB(180, 180, 200)
@@ -348,7 +411,7 @@ targetsLabel.Parent = infoTab
 
 local hintLabel = Instance.new("TextLabel")
 hintLabel.Size = UDim2.new(1, 0, 0, 18)
-hintLabel.Position = UDim2.new(0, 0, 0, 72)
+hintLabel.Position = UDim2.new(0, 0, 0, 94)
 hintLabel.BackgroundTransparency = 1
 hintLabel.Text = "Клавиша [ — быстрый вкл/выкл"
 hintLabel.TextColor3 = Color3.fromRGB(140, 140, 160)
@@ -392,7 +455,7 @@ UserInputService.InputBegan:Connect(function(input, gp)
 end)
 
 refresh()
-print("[Solara Aim] GUI построено")
+print("[AimBot] GUI построено")
 
 -- ===================== ЛОГИКА AIMBOT =====================
 local function isAlive(plr)
@@ -479,18 +542,34 @@ local function aimAt(targetPart, dt)
     cam.CFrame = cam.CFrame:Lerp(targetCF, alpha * (dt * 60))
 end
 
-local okRender, errRender = pcall(function()
-    RunService.RenderStepped:Connect(function(dt)
-        if not Settings.enabled then return end
-        pcall(function()
-            local target, count = findBestTarget()
-            targetsLabel.Text = "Целей в FOV: " .. tostring(count)
-            if target then aimAt(target, dt) end
-        end)
+-- ===================== ЦИКЛ ОБНОВЛЕНИЯ =====================
+-- Основной — RenderStepped (лучшая плавность)
+-- Fallback — Heartbeat (если RenderStepped недоступен)
+local function tick(dt)
+    if not Settings.enabled then return end
+    pcall(function()
+        local target, count = findBestTarget()
+        targetsLabel.Text = "Целей в FOV: " .. tostring(count)
+        if target then aimAt(target, dt) end
     end)
-end)
-if not okRender then
-    warn("[Solara Aim] RenderStepped: " .. tostring(errRender))
 end
 
-print("[Solara Aim] Запуск завершён")
+local okRender = pcall(function()
+    RunService.RenderStepped:Connect(tick)
+end)
+
+if not okRender then
+    warn("[AimBot] RenderStepped недоступен — переключаюсь на Heartbeat")
+    RunService.Heartbeat:Connect(tick)
+end
+
+-- ===================== УВЕДОМЛЕНИЕ О ЗАГРУЗКЕ =====================
+pcall(function()
+    game:GetService("StarterGui"):SetCore("SendNotification", {
+        Title = "AimBot",
+        Text = "Загружено на " .. executorName,
+        Duration = 3
+    })
+end)
+
+print("[AimBot] Запуск завершён — executor: " .. executorName .. ", GUI-режим: " .. protectMethod)
